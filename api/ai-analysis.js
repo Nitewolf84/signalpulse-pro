@@ -228,8 +228,15 @@ riskLevel must be exactly one of: LOW, MEDIUM, HIGH`;
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-haiku-4-5-20251001",
-        max_tokens: 1000,
+        // Haiku 5.5: about an eighth of Haiku 4.5's cost per analysis.
+        // To switch back, use model "claude-haiku-4-5-20251001", max_tokens 1000,
+        // and remove the thinking line.
+        model: "claude-haiku-5-5",
+        // Haiku 5.5 counts the same text as about 30% more tokens, so the cap is raised to match.
+        max_tokens: 1300,
+        // Haiku 5.5 thinks before answering by default. These short JSON answers don't need it,
+        // and thinking would add cost and use up max_tokens.
+        thinking: { type: "disabled" },
         messages: [{ role: "user", content: prompt }],
       }),
     });
