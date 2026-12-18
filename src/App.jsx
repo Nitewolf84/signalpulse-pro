@@ -796,22 +796,13 @@ export default function SignalPulsePro(){
               <Card style={{marginBottom:16,background:"linear-gradient(135deg,rgba(16,185,129,.1),rgba(52,211,153,.07))",borderColor:"rgba(16,185,129,.3)",padding:24}}>
                 <div style={{textAlign:"center",marginBottom:16}}>
                   <p style={{fontSize:28,margin:"0 0 8px"}}>✅</p>
-                  <p style={{fontSize:16,fontWeight:800,color:T.green2,fontFamily:FONT_DISPLAY,margin:"0 0 6px"}}>Wallet Connected</p>
+                  <p style={{fontSize:16,fontWeight:800,color:T.green2,fontFamily:FONT_DISPLAY,margin:"0 0 6px"}}>Wallet Linked</p>
                   <p style={{fontSize:12,color:T.t2,margin:"0 0 4px"}}>Type: {walletType}</p>
                   <p style={{fontSize:11,color:T.t3,fontFamily:FONT_NUM,margin:"0 0 20px",wordBreak:"break-all"}}>{walletAddress}</p>
                 </div>
-                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:16}}>
-                  {[
-                    {label:"↓ BUY",tx:"BUY",c:T.green2,bg:"rgba(16,185,129,.15)",b:"rgba(16,185,129,.4)"},
-                    {label:"↑ SELL",tx:"SELL",c:T.gold2,bg:"rgba(245,158,11,.12)",b:"rgba(245,158,11,.4)"},
-                    {label:"→ SEND",tx:"TRANSFER",c:T.accent2,bg:"rgba(99,102,241,.15)",b:"rgba(99,102,241,.4)"},
-                  ].map(btn=>(
-                    <button key={btn.tx} onClick={()=>setWalletTx(btn.tx)}
-                      style={{padding:"12px 4px",background:btn.bg,border:`1px solid ${btn.b}`,borderRadius:T.r3,color:btn.c,fontSize:13,fontWeight:800,cursor:"pointer",fontFamily:FONT_BODY,transition:"all .2s"}}>
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
+                {/* Buy / Sell / Send buttons are hidden until real wallet transactions are built.
+                    The old ones only pretended to trade. WalletTxModal is kept for that later work. */}
+                <p style={{fontSize:12,color:T.t2,textAlign:"center",lineHeight:1.6,margin:"0 0 16px"}}>Watch-only: SignalPulse can see this address but can't move coins. Buying, selling and sending from your wallet are coming later.</p>
                 <Btn variant="danger" onClick={disconnectWallet}>Disconnect & Remove Wallet</Btn>
               </Card>
               <ApiKeyCard
