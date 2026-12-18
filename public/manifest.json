@@ -1,13 +1,16 @@
 {
   "name": "SignalPulse Pro",
   "short_name": "SignalPulse",
-  "description": "AI-powered crypto trading signals — BUY, EXIT, HODL in real time.",
+  "description": "Momentum signals for 20 coins, plus Claude AI analysis on demand.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#060A14",
   "theme_color": "#6366F1",
-  "categories": ["finance", "utilities"],
+  "categories": [
+    "finance",
+    "utilities"
+  ],
   "icons": [
     {
       "src": "/icons/icon-72x72.png",
@@ -56,15 +59,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "/screenshots/screen1.png",
-      "sizes": "390x844",
-      "type": "image/png",
-      "form_factor": "narrow",
-      "label": "AI Trading Signals"
     }
   ],
   "prefer_related_applications": false
