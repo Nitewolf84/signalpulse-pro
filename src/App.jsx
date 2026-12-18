@@ -900,9 +900,9 @@ export default function SignalPulsePro(){
               )}
               <Card style={{marginTop:12,borderColor:"rgba(99,102,241,.2)",background:"rgba(99,102,241,.05)"}}>
                 <p style={{fontSize:12,color:T.accent2,fontWeight:700,marginBottom:6}}>🔐 Security</p>
-                <p style={{fontSize:12,color:T.t3,lineHeight:1.6,margin:0}}>Each user connects their own wallet — completely private. No one else can see your address, balance, or transactions. You sign every trade yourself.</p>
+                <p style={{fontSize:12,color:T.t3,lineHeight:1.6,margin:0}}>Each user connects their own wallet — completely private. Your address is saved only on this device. SignalPulse never asks for your recovery phrase and can't move your coins.</p>
               </Card>
-              {[["💰","View real balances","See your actual crypto holdings"],["📊","Live portfolio value","Updated every 45 seconds"],["⚡","Buy, Sell & Transfer","Execute trades directly from SignalPulse"],["🔒","Read-only option","Use manual address for display-only"],["🌐","Any chain supported","ETH, SOL, BTC, BNB and more"]].map(([icon,title,desc])=>(
+              {[["👀","Watch-only link","Link MetaMask, Coinbase Wallet, Trust or Phantom, or paste any address"],["🔒","Safe by design","SignalPulse can see your address but never move coins"],["⏳","Coming later","Buying, selling and sending from your wallet"]].map(([icon,title,desc])=>(
                 <div key={title} style={{display:"flex",gap:12,alignItems:"flex-start",marginTop:12}}>
                   <span style={{fontSize:16,flexShrink:0}}>{icon}</span>
                   <div><p style={{fontSize:13,fontWeight:600,color:T.t1,margin:0}}>{title}</p><p style={{fontSize:12,color:T.t3,margin:"2px 0 0"}}>{desc}</p></div>
