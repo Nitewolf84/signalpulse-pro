@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 
-const OWNER_KEY = "OWNER-SIGNALPULSE-FREE";
-const APP_VERSION = "2.1.0"; // bump to bust Vercel cache
+// Owner access is now checked on the server by api/owner-check.js (Vercel env var OWNER_KEY).
+const APP_VERSION = "2.2.0"; // bump to bust Vercel cache
 
 const COINS = [
   { symbol:"BTC",   name:"Bitcoin",       color:"#F7931A", cgId:"bitcoin"          },
@@ -122,6 +122,8 @@ async function fetchCGMarketData() {
 }
 const CHART_DAYS = {"1H":1,"24H":1,"7D":7,"30D":30,"6M":180,"1Y":365,"3Y":1095,"5Y":1825,"ALL":"max"};
 async function fetchCGChart(cgId,timeframe) { const days=CHART_DAYS[timeframe]||1; const r=await fetch(`https://api.coingecko.com/api/v3/coins/${cgId}/market_chart?vs_currency=usd&days=${days}${days==="max"?"":"&interval="+(days<=1?"minute":days<=30?"hourly":"daily")}`); if(!r.ok) throw new Error("CG chart"); const d=await r.json(); return d.prices||[]; }
+
+async function checkOwnerKey(key){try{const r=await fetch("/api/owner-check",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key})});if(!r.ok)return false;const d=await r.json();return d.ok===true;}catch(_){return false;}}
 
 async function cbCall(action,params={}) {
   const apiKey    = sessionStorage.getItem("sp_cb_key")||"";
@@ -447,15 +449,11 @@ export default function SignalPulsePro(){
   visitLog.push(today);
   localStorage.setItem("sp_visit_log", JSON.stringify(visitLog.slice(-365)));
   // Auto-restore session
-  if(localStorage.getItem("sp_is_owner")==="true"){
-    setIsOwner(true);
-    // Also restore owner user so they go straight to MAIN
-    const ownerSess=loadSession();
-    if(!ownerSess){
-      const ownerUser={id:"owner",email:"owner@signalpulse.app",name:"Owner",subscribed:true,provider:"owner"};
-      setUser(ownerUser);
-    }
-  }
+  // Owner access: re-checked with the server on every visit (api/owner-check.js)
+  localStorage.removeItem("sp_is_owner"); // old flag, no longer trusted
+  const savedOwnerKey=localStorage.getItem("sp_owner_key");
+  const ownerCheck=savedOwnerKey?checkOwnerKey(savedOwnerKey):Promise.resolve(false);
+  ownerCheck.then(ok=>{if(ok)setIsOwner(true);else if(savedOwnerKey)localStorage.removeItem("sp_owner_key");});
   const lastEmail=localStorage.getItem("sp_last_email");
   const sess=loadSession();
   if(sess && sess.email){
@@ -483,10 +481,20 @@ export default function SignalPulsePro(){
       return;
     }
   }
-  const t=setTimeout(()=>setScreen(S.LANDING),2000);
-  return()=>clearTimeout(t);
+  let cancelled=false;
+  const t=setTimeout(async()=>{
+    const ok=await ownerCheck;
+    if(cancelled)return;
+    if(ok){
+      const ownerUser={id:"owner",email:"owner@signalpulse.app",name:"Owner",subscribed:true,provider:"owner"};
+      setUser(ownerUser);setScreen(S.MAIN);
+    }else{setScreen(S.LANDING);}
+  },2000);
+  return()=>{cancelled=true;clearTimeout(t);};
 },[]);
 
+  const prevActions=useRef({});
+  const lastNotified=useRef({});
   const fetchMarket=useCallback(async()=>{
     setFetching(true);
     try{
@@ -497,13 +505,14 @@ export default function SignalPulsePro(){
       COINS.forEach(c=>{
         const ch=data[c.cgId]?.usd_24h_change||0;
         let action,confidence,reason;
-        if(ch>4){action="BUY";confidence=clamp(65+Math.abs(ch)*2|0,65,95);reason=`Strong momentum +${ch.toFixed(1)}%. Volume surge confirms bullish trend.`;}
-        else if(ch>1.5){action="BUY";confidence=clamp(60+ch|0,60,80);reason=`Positive trend +${ch.toFixed(1)}%. Accumulation phase building.`;}
-        else if(ch<-4){action="EXIT";confidence=clamp(65+Math.abs(ch)*2|0,65,94);reason=`Sharp decline ${ch.toFixed(1)}%. AI recommends pivot to protect capital.`;}
-        else if(ch<-1.5){action="EXIT";confidence=clamp(58+Math.abs(ch)|0,58,78);reason=`Bearish pressure ${ch.toFixed(1)}%. Consider rotating to stronger asset.`;}
-        else{action="HODL";confidence=52+Math.floor(Math.random()*22);reason=`Consolidating ${ch.toFixed(1)}%. No clear signal — maintain position.`;}
+        if(ch>4){action="BUY";confidence=clamp(65+Math.abs(ch)*2|0,65,95);reason=`Strong momentum: +${ch.toFixed(1)}% in 24 hours.`;}
+        else if(ch>1.5){action="BUY";confidence=clamp(60+ch|0,60,80);reason=`Positive trend: +${ch.toFixed(1)}% in 24 hours.`;}
+        else if(ch<-4){action="EXIT";confidence=clamp(65+Math.abs(ch)*2|0,65,94);reason=`Sharp decline: ${ch.toFixed(1)}% in 24 hours. Consider protecting capital.`;}
+        else if(ch<-1.5){action="EXIT";confidence=clamp(58+Math.abs(ch)|0,58,78);reason=`Downtrend: ${ch.toFixed(1)}% in 24 hours. Consider rotating to a stronger coin.`;}
+        else{action="HODL";confidence=clamp(70-Math.abs(ch)*10|0,50,70);reason=`Consolidating ${ch.toFixed(1)}%. No clear signal — maintain position.`;}
         sigs[c.symbol]={action,confidence,reason,change:ch,price:data[c.cgId]?.usd};
-        if(action!=="HODL")newN.push({id:Date.now()+Math.random(),coin:c.symbol,coinColor:c.color,action,confidence,reason,price:data[c.cgId]?.usd,change:ch,time:Date.now(),read:false});
+        const prevA=prevActions.current[c.symbol];prevActions.current[c.symbol]=action;
+        if(action!=="HODL"&&prevA!==action)newN.push({id:Date.now()+Math.random(),coin:c.symbol,coinColor:c.color,action,confidence,reason,price:data[c.cgId]?.usd,change:ch,time:Date.now(),read:false});
       });
       setSignals(sigs);
       if(newN.length){setNotes(p=>[...newN,...p].slice(0,50));setUnread(n=>n+newN.length);}
@@ -537,7 +546,7 @@ export default function SignalPulsePro(){
       const pushKey="sp_push_"+user.id;
       localStorage.setItem(pushKey,"true");
       setPushEnabled(true);
-      new Notification("SignalPulse Pro",{body:"Push alerts enabled for "+user.name+"!",icon:"/favicon.ico"});
+      new Notification("SignalPulse Pro",{body:"Push alerts enabled for "+user.name+"!",icon:"/icons/icon-192x192.png"});
     } else if(perm==="denied"){
       alert("Push notifications were blocked. To enable them, click the lock icon in your browser address bar and allow notifications for this site.");
     }
@@ -552,7 +561,7 @@ export default function SignalPulsePro(){
       setPushEnabled(true);
     }
   },[user?.id]);
-  useEffect(()=>{if(!pushEnabled||Notification.permission!=="granted")return;Object.entries(signals).forEach(([sym,sig])=>{if((sig.action==="BUY"||sig.action==="EXIT")&&favorites.includes(sym))new Notification(`${sig.action}: ${sym}`,{body:sig.reason,icon:"/favicon.ico"});});},[signals,pushEnabled]);
+  useEffect(()=>{if(!pushEnabled||Notification.permission!=="granted")return;Object.entries(signals).forEach(([sym,sig])=>{const prev=lastNotified.current[sym];lastNotified.current[sym]=sig.action;if((sig.action==="BUY"||sig.action==="EXIT")&&favorites.includes(sym)&&prev!==undefined&&prev!==sig.action)new Notification(`${sig.action}: ${sym}`,{body:sig.reason,icon:"/icons/icon-192x192.png"});});},[signals,pushEnabled]);
 
   const portfolioUSD=Object.entries(portfolio).reduce((s,[sym,h])=>{if(["USDC","USDT","DAI"].includes(sym))return s+h.amount;const c=COINS.find(x=>x.symbol===sym);const p=c?prices[c.cgId]?.usd:0;return s+(p?h.amount*p:0);},0);
   const portfolioPnL=Object.entries(portfolio).reduce((s,[sym,h])=>{if(["USDC","USDT","DAI"].includes(sym))return s;const c=COINS.find(x=>x.symbol===sym);const p=c?prices[c.cgId]?.usd:0;if(!p||!h.avgBuy)return s;return s+((p-h.avgBuy)*h.amount);},0);
@@ -599,10 +608,14 @@ export default function SignalPulsePro(){
   setAuthBusy(false);
 };
   const doGoogle=async()=>{setAuthBusy(true);setAuthErr("");try{const u=await signInGoogle();setUser(u);setScreen(S.PAYWALL);}catch(e){setAuthErr(e.message);}setAuthBusy(false);};
-  const doOwnerKey=()=>{
-  if(ownerInput.trim()===OWNER_KEY){
+  const doOwnerKey=async()=>{
+  const key=ownerInput.trim();
+  if(!key){setAuthErr("Enter your owner key.");return;}
+  const ok=await checkOwnerKey(key);
+  if(ok){
     setIsOwner(true);
-    localStorage.setItem("sp_is_owner","true");
+    localStorage.setItem("sp_owner_key",key);
+    setOwnerInput("");setAuthErr("");
     const ownerUser={id:"owner",email:"owner@signalpulse.app",name:"Owner",subscribed:true,provider:"owner"};
     setUser(ownerUser);saveSession(ownerUser);setScreen(S.MAIN);
   }else{setAuthErr("Invalid owner key.");}
@@ -703,10 +716,10 @@ export default function SignalPulsePro(){
   if(logoTapTimer)clearTimeout(logoTapTimer);
   if(newCount>=5){setShowOwnerBox(true);setLogoTaps(0);}
   else{const t=setTimeout(()=>setLogoTaps(0),2000);setLogoTapTimer(t);}
-}} style={{width:52,height:52,borderRadius:16,background:"linear-gradient(135deg,#6366F1,#818CF8)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px",boxShadow:"0 8px 24px rgba(99,102,241,.35)",cursor:"default",userSelect:"none"}}><span style={{fontSize:22}}>◈</span></div><h1 style={{fontSize:30,fontWeight:800,letterSpacing:"-.03em",fontFamily:FONT_DISPLAY,margin:"0 0 8px",lineHeight:1.2}}>SignalPulse Pro</h1><p style={{fontSize:14,color:T.t2,margin:"0 0 20px",fontWeight:400,lineHeight:1.6}}>AI-powered signals that tell you exactly<br/>when to buy, hold, or pivot.</p><div style={{display:"flex",gap:6,justifyContent:"center",flexWrap:"wrap"}}>{["Real-time AI","Pivot Advisor","Live Prices","Tax Reports"].map(f=>(<span key={f} style={{fontSize:11,color:T.accent2,background:"rgba(99,102,241,.1)",padding:"4px 10px",borderRadius:20,border:`1px solid rgba(99,102,241,.2)`,fontWeight:600}}>{f}</span>))}</div></div><Btn onClick={()=>{setAuthErr("");setScreen(S.SIGNUP);}}>Create Free Account</Btn><div style={{height:8}}/><Btn variant="secondary" onClick={()=>{setAuthErr("");setScreen(S.LOGIN);}}>Sign In</Btn>{showOwnerBox&&(<div style={{marginTop:24,padding:16,background:"rgba(245,158,11,.06)",border:`1px solid rgba(245,158,11,.15)`,borderRadius:T.r1,animation:"fadeIn .4s ease"}}><p style={{fontSize:12,color:T.gold,fontWeight:600,marginBottom:10}}>👑 Owner Access</p><div style={{display:"flex",gap:8}}><input value={ownerInput} onChange={e=>setOwnerInput(e.target.value)} placeholder="Enter owner key..." autoFocus style={{flex:1,background:T.bg1,border:`1px solid ${T.b1}`,borderRadius:T.r3,padding:"10px 14px",color:T.t1,fontSize:13,fontFamily:FONT_BODY,outline:"none"}}/><button onClick={doOwnerKey} style={{padding:"10px 16px",borderRadius:T.r3,border:`1px solid rgba(245,158,11,.3)`,background:"rgba(245,158,11,.15)",color:T.gold,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:FONT_BODY,whiteSpace:"nowrap"}}>Unlock</button></div>{authErr&&<p style={{fontSize:12,color:T.red,marginTop:6}}>{authErr}</p>}</div>)}<p style={{textAlign:"center",marginTop:20,fontSize:12,color:T.t3,lineHeight:1.7}}>1 month free · Then $19.99/mo · Cancel anytime</p>
+}} style={{width:52,height:52,borderRadius:16,background:"linear-gradient(135deg,#6366F1,#818CF8)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px",boxShadow:"0 8px 24px rgba(99,102,241,.35)",cursor:"default",userSelect:"none"}}><span style={{fontSize:22}}>◈</span></div><h1 style={{fontSize:30,fontWeight:800,letterSpacing:"-.03em",fontFamily:FONT_DISPLAY,margin:"0 0 8px",lineHeight:1.2}}>SignalPulse Pro</h1><p style={{fontSize:14,color:T.t2,margin:"0 0 20px",fontWeight:400,lineHeight:1.6}}>Momentum signals for 20 coins, plus<br/>Claude AI analysis on demand.</p><div style={{display:"flex",gap:6,justifyContent:"center",flexWrap:"wrap"}}>{["Momentum Signals","AI Pivot Advisor","Live Prices"].map(f=>(<span key={f} style={{fontSize:11,color:T.accent2,background:"rgba(99,102,241,.1)",padding:"4px 10px",borderRadius:20,border:`1px solid rgba(99,102,241,.2)`,fontWeight:600}}>{f}</span>))}</div></div><Btn onClick={()=>{setAuthErr("");setScreen(S.SIGNUP);}}>Create Free Account</Btn><div style={{height:8}}/><Btn variant="secondary" onClick={()=>{setAuthErr("");setScreen(S.LOGIN);}}>Sign In</Btn>{showOwnerBox&&(<div style={{marginTop:24,padding:16,background:"rgba(245,158,11,.06)",border:`1px solid rgba(245,158,11,.15)`,borderRadius:T.r1,animation:"fadeIn .4s ease"}}><p style={{fontSize:12,color:T.gold,fontWeight:600,marginBottom:10}}>👑 Owner Access</p><div style={{display:"flex",gap:8}}><input value={ownerInput} onChange={e=>setOwnerInput(e.target.value)} placeholder="Enter owner key..." autoFocus style={{flex:1,background:T.bg1,border:`1px solid ${T.b1}`,borderRadius:T.r3,padding:"10px 14px",color:T.t1,fontSize:13,fontFamily:FONT_BODY,outline:"none"}}/><button onClick={doOwnerKey} style={{padding:"10px 16px",borderRadius:T.r3,border:`1px solid rgba(245,158,11,.3)`,background:"rgba(245,158,11,.15)",color:T.gold,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:FONT_BODY,whiteSpace:"nowrap"}}>Unlock</button></div>{authErr&&<p style={{fontSize:12,color:T.red,marginTop:6}}>{authErr}</p>}</div>)}<p style={{textAlign:"center",marginTop:20,fontSize:12,color:T.t3,lineHeight:1.7}}>1 month free · Then $19.99/mo · Cancel anytime</p>
 <div style={{marginTop:16,padding:"12px 14px",background:"rgba(255,255,255,.03)",border:"1px solid rgba(255,255,255,.07)",borderRadius:T.r3}}>
   <p style={{fontSize:10,color:T.t3,margin:0,lineHeight:1.8,textAlign:"center"}}>
-    <strong style={{color:"rgba(255,255,255,.35)"}}>⚠️ Not Financial Advice.</strong> SignalPulse Pro provides AI-generated signals for informational purposes only. Cryptocurrency trading involves substantial risk of loss. Past performance does not guarantee future results. You are solely responsible for your trading decisions. SignalPulse Pro and its operators are not liable for any financial losses incurred.
+    <strong style={{color:"rgba(255,255,255,.35)"}}>⚠️ Not Financial Advice.</strong> SignalPulse Pro provides trading signals and AI analysis for informational purposes only. Cryptocurrency trading involves substantial risk of loss. Past performance does not guarantee future results. You are solely responsible for your trading decisions. SignalPulse Pro and its operators are not liable for any financial losses incurred.
   </p>
 </div>
 </div></div>);
@@ -715,7 +728,7 @@ export default function SignalPulsePro(){
 
   if(screen===S.LOGIN)return(<div style={pageStyle}><style>{GOOGLE_FONTS}</style><div style={{position:"relative",zIndex:1}}><div style={{display:"flex",alignItems:"center",gap:12,marginBottom:28}}><button style={backBtnStyle} onClick={()=>setScreen(S.LANDING)}>←</button><div><h2 style={{fontSize:20,fontWeight:700,fontFamily:FONT_DISPLAY,margin:0,letterSpacing:"-.02em"}}>Welcome back</h2><p style={{fontSize:13,color:T.t2,margin:0,marginTop:2}}>Sign in to your account</p></div></div><SocialBtn icon="G" label="Continue with Google" onClick={doGoogle}/><SocialBtn icon="🍎" label="Continue with Apple" onClick={()=>setAuthErr("Apple Sign In requires deployment.")}/><Divider label="or sign in with email"/><FormInput label="Email address" type="email" value={authEmail} onChange={setAuthEmail} placeholder="you@email.com" autoComplete="email"/><FormInput label="Password" type="password" value={authPass} onChange={setAuthPass} placeholder="Your password" autoComplete="current-password"/>{authErr&&<Card style={{marginBottom:14,borderColor:"rgba(239,68,68,.2)",background:"rgba(239,68,68,.06)",padding:12}}><p style={{fontSize:13,color:T.red,margin:0}}>{authErr}</p></Card>}<Btn onClick={doSignIn} disabled={authBusy}>{authBusy?"Signing in...":"Sign In →"}</Btn><p style={{textAlign:"center",marginTop:14,fontSize:13,color:T.t2}}>Don't have an account?{" "}<button style={{background:"none",border:"none",color:T.accent2,cursor:"pointer",fontSize:13,fontFamily:FONT_BODY,fontWeight:600}} onClick={()=>{setAuthErr("");setScreen(S.SIGNUP);}}>Sign up</button></p></div></div>);
 
-  if(screen===S.PAYWALL)return(<div style={pageStyle}><style>{GOOGLE_FONTS}</style><div style={{position:"relative",zIndex:1}}><div style={{textAlign:"center",marginBottom:28}}><p style={{fontSize:13,color:T.t2,marginBottom:6}}>Welcome, {user?.name||"Trader"} 👋</p><h2 style={{fontSize:26,fontWeight:800,fontFamily:FONT_DISPLAY,letterSpacing:"-.03em",margin:"0 0 8px"}}>Unlock SignalPulse Pro</h2><p style={{fontSize:14,color:T.t2,margin:0}}>Full AI trading signals · Real-time pivot advisor</p></div><Card style={{marginBottom:16,background:"linear-gradient(135deg,rgba(16,185,129,.12),rgba(52,211,153,.07))",borderColor:"rgba(16,185,129,.3)",textAlign:"center",padding:20}}><p style={{fontSize:22,margin:"0 0 6px"}}>🎁</p><p style={{fontSize:16,fontWeight:800,color:T.green2,fontFamily:FONT_DISPLAY,margin:"0 0 4px"}}>1 Month Free Trial</p><p style={{fontSize:13,color:T.t2,margin:"0 0 16px"}}>No credit card required. Full access for 30 days.</p><Btn variant="success" onClick={()=>{
+  if(screen===S.PAYWALL)return(<div style={pageStyle}><style>{GOOGLE_FONTS}</style><div style={{position:"relative",zIndex:1}}><div style={{textAlign:"center",marginBottom:28}}><p style={{fontSize:13,color:T.t2,marginBottom:6}}>Welcome, {user?.name||"Trader"} 👋</p><h2 style={{fontSize:26,fontWeight:800,fontFamily:FONT_DISPLAY,letterSpacing:"-.03em",margin:"0 0 8px"}}>Unlock SignalPulse Pro</h2><p style={{fontSize:14,color:T.t2,margin:0}}>Live trading signals · AI pivot advisor</p></div><Card style={{marginBottom:16,background:"linear-gradient(135deg,rgba(16,185,129,.12),rgba(52,211,153,.07))",borderColor:"rgba(16,185,129,.3)",textAlign:"center",padding:20}}><p style={{fontSize:22,margin:"0 0 6px"}}>🎁</p><p style={{fontSize:16,fontWeight:800,color:T.green2,fontFamily:FONT_DISPLAY,margin:"0 0 4px"}}>1 Month Free Trial</p><p style={{fontSize:13,color:T.t2,margin:"0 0 16px"}}>No credit card required. Full access for 30 days.</p><Btn variant="success" onClick={()=>{
   const ts=Date.now();
   const updated={...user,subscribed:true,trial:true,trialStart:ts};
   const users=getUsers();
@@ -726,7 +739,7 @@ export default function SignalPulsePro(){
   setTrialDaysLeft(30);
   setUser(updated);
   setScreen(S.MAIN);
-}}>🎁 Start Free Trial — No Card Needed</Btn></Card><Divider label="or subscribe now"/><Card style={{marginBottom:16,background:"linear-gradient(135deg,rgba(99,102,241,.12),rgba(16,185,129,.07))",borderColor:"rgba(99,102,241,.25)",textAlign:"center",padding:24}}><p style={{fontSize:12,color:T.accent2,fontWeight:700,letterSpacing:".08em",marginBottom:8,textTransform:"uppercase"}}>Monthly Plan</p><p style={{fontSize:48,fontWeight:800,fontFamily:FONT_NUM,color:T.t1,margin:"0 0 4px",letterSpacing:"-.04em"}}>$19<span style={{fontSize:24,color:T.t2}}>.99</span></p><p style={{fontSize:13,color:T.t3,marginBottom:20}}>per month · cancel anytime</p>{["Real-time AI BUY / EXIT / HODL signals","AI Pivot Advisor with % allocation slider","20 coins monitored around the clock","Deep Claude AI analysis with price targets","Connect any wallet — MetaMask, Coinbase, Trust, Ledger","Buy, sell & transfer directly from SignalPulse","Trade history & portfolio PnL tracking","Crypto tax report with CSV export"].map(f=>(<div key={f} style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:10,textAlign:"left"}}><span style={{color:T.green2,fontWeight:700,flexShrink:0,marginTop:1}}>✓</span><span style={{fontSize:13,color:T.t2,lineHeight:1.4}}>{f}</span></div>))}
+}}>🎁 Start Free Trial — No Card Needed</Btn></Card><Divider label="or subscribe now"/><Card style={{marginBottom:16,background:"linear-gradient(135deg,rgba(99,102,241,.12),rgba(16,185,129,.07))",borderColor:"rgba(99,102,241,.25)",textAlign:"center",padding:24}}><p style={{fontSize:12,color:T.accent2,fontWeight:700,letterSpacing:".08em",marginBottom:8,textTransform:"uppercase"}}>Monthly Plan</p><p style={{fontSize:48,fontWeight:800,fontFamily:FONT_NUM,color:T.t1,margin:"0 0 4px",letterSpacing:"-.04em"}}>$19<span style={{fontSize:24,color:T.t2}}>.99</span></p><p style={{fontSize:13,color:T.t3,marginBottom:20}}>per month · cancel anytime</p>{["Live BUY / EXIT / HODL momentum signals","AI Pivot Advisor with % allocation slider","20 coins monitored around the clock","Deep Claude AI analysis with price targets","Connect any wallet — MetaMask, Coinbase, Trust, Ledger","Buy, sell & transfer directly from SignalPulse","Trade history & portfolio PnL tracking"].map(f=>(<div key={f} style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:10,textAlign:"left"}}><span style={{color:T.green2,fontWeight:700,flexShrink:0,marginTop:1}}>✓</span><span style={{fontSize:13,color:T.t2,lineHeight:1.4}}>{f}</span></div>))}
           <div style={{marginTop:20,paddingTop:20,borderTop:"1px solid rgba(255,255,255,.08)"}}>
             <p style={{fontSize:11,color:"#94A3B8",textAlign:"center",marginBottom:12,fontWeight:600,letterSpacing:".04em",textTransform:"uppercase"}}>Subscribe · $19.99/month · Cancel anytime</p>
             <PayPalButton onSuccess={(subscriptionId)=>{
@@ -743,7 +756,7 @@ export default function SignalPulsePro(){
         </Card><Btn variant="ghost" onClick={()=>setScreen(S.LANDING)} style={{marginTop:8,fontSize:13,color:T.t3}}>← Back</Btn>
 <div style={{marginTop:16,padding:"12px 14px",background:"rgba(255,255,255,.03)",border:"1px solid rgba(255,255,255,.07)",borderRadius:T.r3}}>
   <p style={{fontSize:10,color:T.t3,margin:0,lineHeight:1.8,textAlign:"center"}}>
-    <strong style={{color:"rgba(255,255,255,.35)"}}>⚠️ Not Financial Advice.</strong> Signals are AI-generated for informational purposes only. Crypto trading involves risk of loss. SignalPulse Pro is not liable for any trading losses. Always consult a licensed financial advisor before investing.
+    <strong style={{color:"rgba(255,255,255,.35)"}}>⚠️ Not Financial Advice.</strong> Signals and AI analysis are for informational purposes only. Crypto trading involves risk of loss. SignalPulse Pro is not liable for any trading losses. Always consult a licensed financial advisor before investing.
   </p>
 </div>
 </div></div>);
@@ -1482,7 +1495,7 @@ export default function SignalPulsePro(){
           ["How do I connect my wallet?","Go to the Wallet tab and tap Connect Wallet. Each wallet type (MetaMask, Coinbase, Trust, Phantom, Ledger) stores its own address separately. Switch or delete wallets anytime from the Connect screen."],
           ["How do I enable live trading?","After connecting your wallet, tap Connect Coinbase API and enter your personal Coinbase API key and secret. Get your keys at coinbase.com under Settings then API — enable View and Trade permissions."],
           ["How does the 30-day free trial work?","You get full Pro access for 30 days, no credit card required. The countdown timer shows in the top bar. Subscribe anytime before it expires to keep access."],
-          ["How do AI signals work?","Prices update every 45 seconds. BUY and EXIT signals are based on momentum and trend data. The Pivot Advisor uses Claude AI to suggest the best coin to rotate into when you get an EXIT signal."],
+          ["How do signals work?","Prices update every 45 seconds. BUY and EXIT signals are based on each coin's 24-hour price change. The Pivot Advisor uses Claude AI to suggest the best coin to rotate into when you get an EXIT signal."],
           ["Is my wallet safe?","Yes. Wallets connect read-only by default. Your private keys never leave your device. Coinbase API keys for live trading are stored only in your browser session and cleared when you close the tab."],
           ["What does HODL mean?","HODL means no clear directional signal right now — the coin is consolidating. It is not negative, just neutral. Watch for a breakout. Invested coins always show at the top of your Signals list."],
           ["Can I use this on mobile?","Yes. SignalPulse Pro is fully mobile-optimized and works on any browser. Sign in with the same email to access your account from any device."],
@@ -1512,7 +1525,7 @@ export default function SignalPulsePro(){
       </Card>
       <Card style={{marginBottom:12}}>
         <p style={{fontSize:11,color:T.t3,fontWeight:700,textTransform:"uppercase",letterSpacing:".06em",marginBottom:12}}>🔔 Notifications</p>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,paddingBottom:10,borderBottom:`1px solid ${T.b1}`}}><div><p style={{fontSize:13,fontWeight:600,color:T.t1,margin:0}}>Browser Push</p><p style={{fontSize:11,color:T.t3,margin:"2px 0 0"}}>Desktop & mobile browser alerts</p></div><button onClick={async()=>{if(pushEnabled){localStorage.removeItem(getPushKey(user));setPushEnabled(false);return;}if(!("Notification" in window)){alert("Push not supported.");return;}const perm=await Notification.requestPermission();if(perm==="granted"){const pk="sp_push_"+(user?.id||"guest");setPushEnabled(true);localStorage.setItem(pk,"true");new Notification("SignalPulse Pro",{body:"Push alerts enabled for "+user.name+"!",icon:"/favicon.ico"});}else if(perm==="denied"){alert("Notifications blocked. Allow them in your browser settings for this site.");}}} style={{padding:"7px 16px",borderRadius:20,border:`1px solid ${pushEnabled?"rgba(16,185,129,.4)":T.b1}`,background:pushEnabled?"rgba(16,185,129,.12)":T.bg1,color:pushEnabled?T.green2:T.t3,fontWeight:700,fontSize:12,cursor:"pointer",fontFamily:FONT_BODY,minWidth:70}}>{pushEnabled?"ON ✓":"OFF"}</button></div>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,paddingBottom:10,borderBottom:`1px solid ${T.b1}`}}><div><p style={{fontSize:13,fontWeight:600,color:T.t1,margin:0}}>Browser Push</p><p style={{fontSize:11,color:T.t3,margin:"2px 0 0"}}>Desktop & mobile browser alerts</p></div><button onClick={async()=>{if(pushEnabled){localStorage.removeItem("sp_push_"+(user?.id||"guest"));setPushEnabled(false);return;}if(!("Notification" in window)){alert("Push not supported.");return;}const perm=await Notification.requestPermission();if(perm==="granted"){const pk="sp_push_"+(user?.id||"guest");setPushEnabled(true);localStorage.setItem(pk,"true");new Notification("SignalPulse Pro",{body:"Push alerts enabled for "+user.name+"!",icon:"/icons/icon-192x192.png"});}else if(perm==="denied"){alert("Notifications blocked. Allow them in your browser settings for this site.");}}} style={{padding:"7px 16px",borderRadius:20,border:`1px solid ${pushEnabled?"rgba(16,185,129,.4)":T.b1}`,background:pushEnabled?"rgba(16,185,129,.12)":T.bg1,color:pushEnabled?T.green2:T.t3,fontWeight:700,fontSize:12,cursor:"pointer",fontFamily:FONT_BODY,minWidth:70}}>{pushEnabled?"ON ✓":"OFF"}</button></div>
         <div><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:smsEnabled?10:0}}><div><p style={{fontSize:13,fontWeight:600,color:T.t1,margin:0}}>📱 SMS Alerts</p><p style={{fontSize:11,color:T.t3,margin:"2px 0 0"}}>Text alerts to your cell phone</p></div><button onClick={()=>setSmsEnabled(p=>!p)} style={{padding:"7px 16px",borderRadius:20,border:`1px solid ${smsEnabled?"rgba(99,102,241,.4)":T.b1}`,background:smsEnabled?"rgba(99,102,241,.12)":T.bg1,color:smsEnabled?T.accent2:T.t3,fontWeight:700,fontSize:12,cursor:"pointer",fontFamily:FONT_BODY,minWidth:70}}>{smsEnabled?"ON ✓":"OFF"}</button></div>{smsEnabled&&(<div style={{marginTop:8}}><p style={{fontSize:12,color:T.t2,marginBottom:8}}>Enter your phone number to receive BUY/EXIT alerts via SMS.</p><div style={{display:"flex",gap:8}}><input value={phoneNumber} onChange={e=>setPhoneNumber(e.target.value)} placeholder="+1 (555) 000-0000" type="tel" style={{flex:1,background:T.bg1,border:`1px solid ${T.b1}`,borderRadius:T.r3,padding:"10px 12px",color:T.t1,fontSize:13,fontFamily:FONT_BODY,outline:"none"}}/><button onClick={()=>{if(phoneNumber.length>6){alert("SMS alerts set up for "+phoneNumber);}}} style={{padding:"10px 14px",borderRadius:T.r3,border:"none",background:T.accent,color:"#fff",fontWeight:700,cursor:"pointer",fontFamily:FONT_BODY,fontSize:13,whiteSpace:"nowrap"}}>Save</button></div><p style={{fontSize:11,color:T.t3,marginTop:6,lineHeight:1.5}}>Alerts fire for coins in your ★ Favorites.</p></div>)}</div>
       </Card>
       <Card style={{marginBottom:12}}><p style={{fontSize:11,color:T.t3,fontWeight:600,textTransform:"uppercase",letterSpacing:".06em",marginBottom:8}}>💳 Subscription</p><p style={{fontWeight:600,fontSize:15,color:isOwner?T.gold:user?.trial?T.green2:user?.subscribed?T.accent2:T.gold2,margin:0}}>{isOwner?"Owner — Free Lifetime":user?.trial?"🎁 Free Trial — 30 days":user?.subscribed?"Pro — $19.99/mo":"Free — Upgrade to unlock"}</p>{user?.trial&&<p style={{fontSize:12,color:T.t3,marginTop:4}}>Started {new Date(user.trialStart).toLocaleDateString()}</p>}{!isOwner&&!user?.subscribed&&!user?.trial&&<Btn onClick={()=>setScreen(S.PAYWALL)} style={{marginTop:12}}>Upgrade to Pro →</Btn>}{user?.trial&&<Btn onClick={()=>setScreen(S.PAYWALL)} style={{marginTop:12}} variant="secondary">Subscribe Now →</Btn>}</Card>
@@ -1523,6 +1536,7 @@ export default function SignalPulsePro(){
   clearSession();
   localStorage.removeItem("sp_last_email");
   localStorage.removeItem("sp_is_owner");
+  localStorage.removeItem("sp_owner_key");
   disconnectWallet();
   setUser(null);setIsOwner(false);
   setScreen(S.LANDING);
@@ -1558,7 +1572,7 @@ export default function SignalPulsePro(){
             </div>
           </div>
           <div style={{display:"flex",borderBottom:`1px solid ${T.b2}`}}>
-            {[["signals","Signals"],["market","Market"],["alerts",`Alerts${unread>0?` · ${unread}`:""}`],["portfolio","Wallet"],["log","Trades"],["tax","Tax"]].map(([id,lbl])=>(
+            {[["signals","Signals"],["market","Market"],["alerts",`Alerts${unread>0?` · ${unread}`:""}`],["portfolio","Wallet"],["log","Trades"]].map(([id,lbl])=>(
               <button key={id} onClick={()=>{setTab(id);if(id==="alerts")markRead();}} style={{flex:1,padding:"10px 0 12px",fontSize:11,fontWeight:700,fontFamily:FONT_BODY,border:"none",cursor:"pointer",transition:"all .2s",color:tab===id?"#fff":T.t2,background:tab===id?"rgba(99,102,241,.25)":"none",borderBottom:`2px solid ${tab===id?T.accent:"transparent"}`,marginBottom:-1,borderRadius:tab===id?"6px 6px 0 0":"0"}}>{lbl}</button>
             ))}
           </div>
@@ -1601,7 +1615,7 @@ export default function SignalPulsePro(){
               {holdBal>0&&(<div style={{marginTop:10,padding:"8px 12px",background:`${coin.color}0e`,borderRadius:T.r3,display:"flex",justifyContent:"space-between",alignItems:"center",border:`1px solid ${coin.color}20`}}><span style={{fontSize:12,color:coin.color,fontWeight:600}}>{fmt(holdBal,["USDC","USDT"].includes(coin.symbol)?2:6)} {coin.symbol}</span><span style={{fontSize:12,color:T.t2}}>{usd(holdUSD)}</span>{pnlPct!=null&&<span style={{fontSize:12,color:pnlPct>=0?T.green2:T.red,fontWeight:700}}>{pct(pnlPct)}</span>}</div>)}
               <div style={{display:"flex",gap:8,marginTop:12}}>
                 {sig?.action==="EXIT"&&<button onClick={()=>openPivot(coin.symbol)} style={{flex:2,padding:"10px",borderRadius:T.r3,cursor:"pointer",fontFamily:FONT_BODY,border:`1px solid rgba(239,68,68,.3)`,background:"rgba(239,68,68,.1)",color:T.red,fontSize:13,fontWeight:600}}>⇄ Pivot Advisor</button>}
-                {sig?.action==="BUY"&&<button style={{flex:2,padding:"10px",borderRadius:T.r3,fontFamily:FONT_BODY,border:`1px solid rgba(16,185,129,.3)`,background:"rgba(16,185,129,.1)",color:T.green2,fontSize:13,fontWeight:600,cursor:"pointer"}}>✓ AI Signal: Buy</button>}
+                {sig?.action==="BUY"&&<button style={{flex:2,padding:"10px",borderRadius:T.r3,fontFamily:FONT_BODY,border:`1px solid rgba(16,185,129,.3)`,background:"rgba(16,185,129,.1)",color:T.green2,fontSize:13,fontWeight:600,cursor:"pointer"}}>✓ Signal: Buy</button>}
                 {sig?.action==="HODL"&&<button style={{flex:2,padding:"10px",borderRadius:T.r3,fontFamily:FONT_BODY,border:`1px solid rgba(245,158,11,.25)`,background:"rgba(245,158,11,.07)",color:T.gold2,fontSize:13,fontWeight:600,cursor:"pointer"}}>◈ Holding</button>}
                 <button onClick={()=>{setChartCoin(coin);setChartFrame("24H");setScreen("chart");}} style={{flex:1,padding:"10px",borderRadius:T.r3,cursor:"pointer",fontFamily:FONT_BODY,border:`1px solid rgba(99,102,241,.25)`,background:"rgba(99,102,241,.08)",color:T.accent2,fontSize:13,fontWeight:600}}>📈</button>
                 <button onClick={()=>openDeep(coin)} style={{flex:1,padding:"10px",borderRadius:T.r3,cursor:"pointer",fontFamily:FONT_BODY,border:`1px solid rgba(99,102,241,.25)`,background:"rgba(99,102,241,.08)",color:T.accent2,fontSize:13,fontWeight:600}}>AI ▸</button>
